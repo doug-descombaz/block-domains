@@ -61,9 +61,13 @@ check_tests() {
 check_hosts_entries() {
     if [ ! -r "$hosts" ]; then result=fail; detail="can't read $hosts"; return; fi
     domain='[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
-    tagged="$(grep -Ec '#[[:space:]]*block([[:space:]]|$)' "$hosts")"
-    bad="$(grep -E '#[[:space:]]*block([[:space:]]|$)' "$hosts" \
-        | grep -Evc "^[[:space:]]*(127\.0\.0\.1|::1)[[:space:]]+(www\.)?${domain}[[:space:]]+# block\$")"
+    # LC_ALL=C: [a-z] means ASCII letters only, whatever the user's locale.
+    tagged="$(LC_ALL=C grep -Ec '#[[:space:]]*block([[:space:]]|$)' "$hosts")"
+    bad="$(LC_ALL=C grep -E '#[[:space:]]*block([[:space:]]|$)' "$hosts" \
+        | LC_ALL=C grep -Evc "^[[:space:]]*(127\.0\.0\.1|::1)[[:space:]]+(www\.)?${domain}[[:space:]]+# block\$")"
+    for n in "$tagged" "$bad"; do   # an empty or odd count means grep failed: fail, don't pass
+        case "$n" in ''|*[!0-9]*) result=fail; detail="couldn't scan $hosts"; return ;; esac
+    done
     if [ "$bad" -gt 0 ]; then
         result=fail; detail="$bad tagged line(s) aren't plain loopback blocks; look for '# block' in $hosts"
         return

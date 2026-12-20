@@ -14,7 +14,7 @@ sudoers_dst="${BLOCK_SUDOERS_FILE:-/etc/sudoers.d/block-reblock}"
 for rc in "$HOME/.zshrc" "$HOME/.zprofile" "$HOME/.zshenv" \
         "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.profile"; do
     if [ -f "$rc" ] && grep -qF "$here/block.sh" "$rc"; then
-        cp "$rc" "$rc.block-uninstall.bak"
+        cp -p "$rc" "$rc.block-uninstall.bak"   # -p: the backup keeps the rc file's permissions
         grep -vF "$here/block.sh" "$rc.block-uninstall.bak" > "$rc" || true
         echo "ok: removed block from $rc (backup: $rc.block-uninstall.bak)"
     fi

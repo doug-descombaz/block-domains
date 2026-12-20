@@ -29,6 +29,13 @@ printf '127.0.0.1\tgood.example evil.example\t# block\n' >> "$work/hosts"
 check "a tagged line with two names fails" "1" "$(check_sh hosts-entries >/dev/null; echo $?)"
 cp "$work/hosts.good" "$work/hosts"
 
+for name in 'Evil.example' 'évil.example'; do
+    printf '127.0.0.1\t%s\t# block\n' "$name" >> "$work/hosts"
+    check "a tagged line with '$name' fails in a UTF-8 locale" "1" \
+        "$(LC_ALL=en_US.UTF-8 check_sh hosts-entries >/dev/null; echo $?)"
+    cp "$work/hosts.good" "$work/hosts"
+done
+
 check "the helper check is skipped when it isn't installed" "yes" \
     "$(check_sh helper-install | grep -q '^  skip  helper-install' && echo yes || echo no)"
 check "the tests check is skipped inside the tests" "yes" \

@@ -51,4 +51,16 @@ check "preserves other lines in rc files" "export KEEP=1" "$(cat "$fake_home2/.z
 sleep 0.1
 check "kills active timer PID" "dead" "$(kill -0 "$sleeper_pid" 2>/dev/null && echo alive || echo dead)"
 
+# --- the backup keeps a private rc file private ---
+fake_home3="$work/home3"
+mkdir -p "$fake_home3"
+printf 'export TOKEN=secret\n. "%s/block.sh"\n' "$repo" > "$fake_home3/.zshrc"
+chmod 600 "$fake_home3/.zshrc"
+: > "$fake_home3/.zshrc.block-uninstall.bak"   # an older, world-readable backup
+chmod 644 "$fake_home3/.zshrc.block-uninstall.bak"
+(umask 022; HOME="$fake_home3" BLOCK_TIMER_DIR="$work/no-timers" BLOCK_HELPER="$work/no-helper" \
+    BLOCK_SUDOERS_FILE="$work/no-sudoers" sh "$repo/uninstall.sh" >/dev/null)
+check "backup keeps the rc file's permissions, even over an old backup" "-rw-------" \
+    "$(stat -f %Sp "$fake_home3/.zshrc.block-uninstall.bak")"
+
 [ $fails -eq 0 ]

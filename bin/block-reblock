@@ -1,0 +1,107 @@
+#!/bin/sh
+# block-reblock <domain>...
+#
+# Adds the /etc/hosts lines that block each website (bare and www., IPv4 and IPv6)
+# and flushes the DNS cache. It can only ever ADD a block, never remove one.
+#
+# install.sh puts it at /usr/local/sbin/block-reblock, owned by root, and adds a
+# sudoers rule that lets you run just this program without a password. That way
+# a temporary unblock can expire and re-block on its own without keeping a sudo
+# login alive, and blocking never asks for a password, while unblocking still does.
+#
+# Keep the line format in sync with block.sh.
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+LC_ALL=C
+export LC_ALL
+umask 022
+
+HOSTS=/etc/hosts
+LOCK="${HOSTS}.block.lock"
+MARKER='# block'
+
+# validate_domain <raw_arg>: print normalized bare domain or exit 2 on invalid input.
+validate_domain() {
+    d=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    d=${d#www.}
+    # A plain domain only: letters, digits, hyphens and dots, at most 253 characters.
+    # (grep checks line by line, so turn away anything with a newline in it first.)
+    case "$d" in *'
+'*) echo "block-reblock: '$1' is not a plain domain name" >&2; exit 2 ;; esac
+    if [ ${#d} -gt 253 ] || ! printf '%s' "$d" | grep -Eqx '[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'; then
+        echo "block-reblock: '$1' is not a plain domain name" >&2
+        exit 2
+    fi
+}
+
+# acquire_lock: atomically acquire $LOCK using mkdir, reclaiming a stale lock if its owner died.
+acquire_lock() {
+    i=0
+    while ! mkdir "$LOCK" 2>/dev/null; do
+        if [ -f "$LOCK/pid" ]; then
+            lock_pid=$(head -n 1 "$LOCK/pid" 2>/dev/null || true)
+            if printf '%s' "$lock_pid" | grep -Eqx '[0-9]+' && [ "$lock_pid" -gt 0 ] \
+                    && ! ps -p "$lock_pid" >/dev/null 2>&1; then
+                rm -rf "$LOCK"   # its owner died without releasing it
+                continue
+            fi
+        elif [ -d "$LOCK" ] && [ $(( $(date +%s) - $(stat -f %m "$LOCK" 2>/dev/null || echo 0) )) -gt 10 ]; then
+            rm -rf "$LOCK"       # owner died between taking it and writing its pid
+            continue
+        fi
+        i=$((i + 1))
+        if [ "$i" -ge 50 ]; then
+            echo "block-reblock: timed out waiting for $LOCK${lock_pid:+ (held by process $lock_pid)}" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+    trap 'rm -rf "$LOCK"' EXIT INT TERM
+    printf '%s\n' "$$" > "$LOCK/pid"
+}
+
+# ensure_trailing_newline <file>: append a newline if <file> is non-empty and doesn't end with one.
+ensure_trailing_newline() {
+    if [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]; then
+        printf '\n' >> "$1"
+    fi
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "block-reblock: run with sudo" >&2
+    exit 1
+fi
+if [ $# -eq 0 ]; then
+    echo "Usage: block-reblock <domain>..." >&2
+    exit 2
+fi
+
+# Check every argument before acquiring the lock or changing anything.
+for arg in "$@"; do
+    validate_domain "$arg"
+done
+
+acquire_lock
+
+backed_up=
+for arg in "$@"; do
+    d=$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')
+    d=${d#www.}
+    re=$(printf '%s' "$d" | sed 's/\./\\./g')
+    if grep -Eq "^[[:space:]]*(127\.0\.0\.1|::1)[[:space:]]+${re}[[:space:]]+${MARKER}\$" "$HOSTS"; then
+        echo "already blocked: $d"
+        continue
+    fi
+    if [ -z "$backed_up" ]; then
+        cp "$HOSTS" "$HOSTS.block.bak"
+        ensure_trailing_newline "$HOSTS"
+        backed_up=1
+    fi
+    printf '127.0.0.1\t%s\t%s\n127.0.0.1\twww.%s\t%s\n::1\t\t%s\t%s\n::1\t\twww.%s\t%s\n' \
+        "$d" "$MARKER" "$d" "$MARKER" "$d" "$MARKER" "$d" "$MARKER" >> "$HOSTS"
+    echo "blocked: $d"
+done
+
+dscacheutil -flushcache 2>/dev/null || true
+killall -HUP mDNSResponder 2>/dev/null || true
